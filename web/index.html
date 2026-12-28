@@ -183,7 +183,8 @@
         <div class="row"><select id="set-voice-id" class="grow" style="border:0;background:none"></select></div>
         <button class="row add" id="voice-test" style="width:100%">🔊 Probehören</button>
       </div>
-      <p class="foot">Natürlicher klingen die Premium-Stimmen. Laden: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch, z. B. Anna (Premium).</p>
+      <p class="foot">Die Takt-Stimme läuft über deine Musik. Gerätestimmen klingen natürlicher, aber das iPhone kann dafür Musik aus anderen Apps anhalten. Steht das iPhone auf lautlos, sind Takt-Stimme und Signaltöne stumm.</p>
+      <p class="foot">Bessere Gerätestimmen laden: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch, z. B. Anna (Premium).</p>
     </div>
 
     <div class="section-head">Daten</div>
@@ -213,7 +214,7 @@
 
 <script>
 "use strict";
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 
 // ---------- Model ----------
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
@@ -289,27 +290,61 @@ const store = {
   save(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} },
 };
 let workouts = store.load("takt.workouts", null) || SAMPLES();
-const settings = Object.assign({ sound: true, voice: true, voiceURI: "", countdown: true, rating: true }, store.load("takt.settings", {}));
-let history = store.load("takt.history", []); // [{ id, date, workout, seconds, finished, rating: { done, rpe }, entries: [{ name, block, round, rounds }] }]; before 0.5.0 done/rpe sat on each entry
+const settings = Object.assign({ sound: true, voice: true, systemVoiceURI: "", countdown: true, rating: true }, store.load("takt.settings", {}));
+let history = store.load("takt.history", []); // [{ id, date, workout, seconds, finished, rating: { done, rpe }, entries: [{ name, block, round, rounds }] }]; before 0.6.0 done/rpe sat on each entry
 const saveWorkouts = () => store.save("takt.workouts", workouts);
 const saveHistory = () => store.save("takt.history", history);
 const saveSettings = () => store.save("takt.settings", settings);
 saveWorkouts();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
+// ---------- Takt voice ----------
+/** German text-to-speech that runs inside the page (SVOX Pico as WebAssembly, built in voice/). */
+const taktVoice = {
+  wasm: null,
+  async load() {
+    if (this.wasm) return;
+    try {
+      const bytes = await (await fetch("voice.wasm")).arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, { env: { emscripten_notify_memory_growth() {} } });
+      instance.exports._initialize();
+      if (instance.exports.voice_init() === 0) this.wasm = instance.exports;
+    } catch {}
+  },
+  /** The spoken text as 16 kHz mono samples, or null if the voice isn't loaded. */
+  render(text) {
+    const w = this.wasm;
+    if (!w) return null;
+    const bytes = new TextEncoder().encode(text.replace(/[<>]/g, " ") + "\0"); // Pico reads <...> as markup
+    const at = w.voice_text(bytes.length);
+    new Uint8Array(w.memory.buffer, at, bytes.length).set(bytes);
+    const count = w.voice_speak(at);
+    return count > 0 ? Float32Array.from(new Int16Array(w.memory.buffer, w.voice_samples(), count), v => v / 32768) : null;
+  },
+};
+
 // ---------- Cues ----------
-/** Beeps via Web Audio, announcements via speechSynthesis. Both need a user gesture to unlock on iOS. */
+/** Beeps and the Takt voice play via Web Audio, which iOS mixes with music from other apps. System voices use
+    speechSynthesis: iOS stops or ducks the music for those, and a page can't change that
+    (https://bugs.webkit.org/show_bug.cgi?id=278598). Both need a user gesture to unlock on iOS. */
 const cues = {
   ctx: null,
+  voiceOut: null,
+  source: null, // what the Takt voice is saying right now
   begin() {
-    // "transient" asks iOS to duck music for cues instead of stopping it (Safari 16.4+).
+    // "transient" lets Web Audio mix with other apps' music instead of stopping it (Safari 16.4+).
     try { if (navigator.audioSession) navigator.audioSession.type = "transient"; } catch {}
-    if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (!this.ctx) {
+      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      // The music keeps its volume, so even out the voice and make it loud enough to be heard over it.
+      this.voiceOut = new DynamicsCompressorNode(this.ctx, { threshold: -30, knee: 10, ratio: 12, attack: 0.002, release: 0.1 });
+      this.voiceOut.connect(new GainNode(this.ctx, { gain: 2 })).connect(this.ctx.destination);
+    }
     this.ctx.resume();
-    // Unlock speech inside the user gesture.
-    if (settings.voice && "speechSynthesis" in window) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+    // Unlock speech inside the user gesture. Not for the Takt voice: even an empty utterance can stop the music.
+    if (settings.voice && voices.selected()) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
   },
-  end() { if ("speechSynthesis" in window) speechSynthesis.cancel(); },
+  end() { this.hush(); },
   tone(freq, dur) {
     if (!settings.sound || !this.ctx) return;
     const t = this.ctx.currentTime, osc = this.ctx.createOscillator(), gain = this.ctx.createGain();
@@ -324,18 +359,34 @@ const cues = {
   tick() { this.tone(880, 0.12); },
   go() { this.tone(1320, 0.45); },
   finish() { this.tone(1046, 1.0); },
+  hush() {
+    if (this.source) { this.source.stop(); this.source = null; }
+    if (voices.selected()) speechSynthesis.cancel();
+  },
+  /** Replaces whatever is being said. Returns false if nothing can be spoken. */
   say(text) {
-    if (!settings.voice || !text || !("speechSynthesis" in window)) return;
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
+    if (!settings.voice || !text) return false;
+    this.hush();
     const v = voices.selected();
-    if (v) u.voice = v;
-    u.lang = v ? v.lang : "de-DE";
-    speechSynthesis.speak(u);
+    if (v) {
+      const u = new SpeechSynthesisUtterance(text);
+      u.voice = v;
+      u.lang = v.lang;
+      speechSynthesis.speak(u);
+      return true;
+    }
+    const samples = this.ctx && taktVoice.render(text);
+    if (!samples) return false;
+    const buffer = this.ctx.createBuffer(1, samples.length, 16000);
+    buffer.copyToChannel(samples, 0);
+    this.source = new AudioBufferSourceNode(this.ctx, { buffer });
+    this.source.connect(this.voiceOut);
+    this.source.start();
+    return true;
   },
 };
 
-/** German voices, enhanced/premium first (Safari marks them in the name or URI). */
+/** German system voices, enhanced/premium first (Safari marks them in the name or URI). */
 const voices = {
   score(v) {
     const id = (v.name + " " + v.voiceURI).toLowerCase();
@@ -350,9 +401,9 @@ const voices = {
       .filter(v => v.lang.toLowerCase().startsWith("de") && !/eloquence|grandma|grandpa|eddy|flo|reed|rocko|sandy|shelley/i.test(v.name + v.voiceURI))
       .sort((a, b) => this.score(b) - this.score(a) || a.name.localeCompare(b.name));
   },
+  /** The system voice picked in the settings, or null for the Takt voice. */
   selected() {
-    const all = this.german();
-    return all.find(v => v.voiceURI === settings.voiceURI) || all[0] || null;
+    return settings.systemVoiceURI ? this.german().find(v => v.voiceURI === settings.systemVoiceURI) || null : null;
   },
 };
 
@@ -457,12 +508,12 @@ class Runner {
     if (skipped) this.announce();
     this.endDate = end;
     this.remaining = left;
-    // Spoken numbers start a little early so speech latency doesn't make them late.
     const spoken = settings.countdown && settings.voice;
-    const second = Math.ceil(left - (spoken ? 0.25 : 0));
+    // System voices need a moment to start, so their numbers go out a little early.
+    const second = Math.ceil(left - (spoken && settings.systemVoiceURI ? 0.25 : 0));
     if (second >= 1 && second <= 3 && second !== this.lastBeep && (this.current?.seconds || 0) > 3) {
       this.lastBeep = second;
-      if (!skipped) spoken ? cues.say(["Eins", "Zwei", "Drei"][second - 1]) : cues.tick();
+      if (!skipped && !(spoken && cues.say(["Eins", "Zwei", "Drei"][second - 1]))) cues.tick();
     }
     this.onChange();
   }
@@ -651,10 +702,9 @@ $("sheet").addEventListener("click", e => {
 // ---------- Settings ----------
 function renderVoices() {
   const list = voices.german();
-  $("set-voice-id").innerHTML = `<option value="">Automatisch (beste)</option>` +
-    list.map(v => `<option value="${esc(v.voiceURI)}">${esc(v.name)}</option>`).join("") +
-    (list.length ? "" : `<option disabled>Keine deutsche Stimme gefunden</option>`);
-  $("set-voice-id").value = settings.voiceURI;
+  $("set-voice-id").innerHTML = `<option value="">Takt-Stimme (Musik läuft weiter)</option>` +
+    (list.length ? `<optgroup label="Gerätestimmen (Musik kann stoppen)">${list.map(v => `<option value="${esc(v.voiceURI)}">${esc(v.name)}</option>`).join("")}</optgroup>` : "");
+  $("set-voice-id").value = voices.selected() ? settings.systemVoiceURI : "";
 }
 if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = renderVoices;
 $("open-settings").onclick = () => {
@@ -672,8 +722,8 @@ $("set-sound").onchange = e => { settings.sound = e.target.checked; saveSettings
 $("set-voice").onchange = e => { settings.voice = e.target.checked; saveSettings(); $("voice-section").classList.toggle("hidden", !settings.voice); };
 $("set-count").onchange = e => { settings.countdown = e.target.checked; saveSettings(); };
 $("set-rate").onchange = e => { settings.rating = e.target.checked; saveSettings(); };
-$("set-voice-id").onchange = e => { settings.voiceURI = e.target.value; saveSettings(); };
-$("voice-test").onclick = () => cues.say("Runde 2 von 4. Klimmzüge. 40 Sekunden.");
+$("set-voice-id").onchange = e => { settings.systemVoiceURI = e.target.value; saveSettings(); };
+$("voice-test").onclick = () => { cues.begin(); cues.say("Runde 2 von 4. Klimmzüge. 40 Sekunden."); };
 $("export").onclick = () => {
   const blob = new Blob([JSON.stringify({ app: "takt", version: VERSION, workouts, history }, null, 2)], { type: "application/json" });
   const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "takt-workouts.json" });
@@ -735,7 +785,7 @@ function renderHistory() {
   box.innerHTML = history.map((h, hi) => {
     const d = new Date(h.date);
     const date = d.toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric", year: "2-digit" }) + ", " + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-    // One line per exercise: rounds done, or marks and average hardness for sessions rated per exercise (before 0.5.0).
+    // One line per exercise: rounds done, or marks and average hardness for sessions rated per exercise (before 0.6.0).
     const byName = new Map();
     for (const e of h.entries) {
       const k = `${e.block}|${e.name}`;
@@ -893,6 +943,7 @@ document.addEventListener("visibilitychange", () => {
 
 // ---------- Boot ----------
 renderList();
+taktVoice.load();
 if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
 </body>
