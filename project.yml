@@ -16,7 +16,7 @@ targets:
     info:
       path: Takt/Info.plist
       properties:
-        CFBundleDisplayName: Takt
+        CFBundleDisplayName: Calisthenics
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}

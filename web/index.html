@@ -6,11 +6,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Takt">
+<meta name="apple-mobile-web-app-title" content="Calisthenics">
 <meta name="theme-color" content="#1f9e5c">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
-<title>Takt</title>
+<title>Calisthenics Timer</title>
 <style>
   :root {
     --prepare: #f2941a; --work: #1f9e5c; --rest: #2966d1;
@@ -33,6 +33,8 @@
 
   header { display: flex; align-items: center; gap: 8px; padding: 10px 16px; position: sticky; top: 0; background: var(--bg); z-index: 2; }
   header h1 { flex: 1; margin: 0; font-size: 28px; }
+  #list-view header { flex-wrap: wrap; }
+  #list-view h1 { order: 1; flex-basis: 100%; } /* the name gets its own line below the buttons */
   header .title-small { flex: 1; text-align: center; font-weight: 600; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .link { color: var(--work); font-weight: 500; }
   .icon-btn { width: 40px; height: 40px; display: grid; place-items: center; font-size: 22px; color: var(--work); }
@@ -129,8 +131,8 @@
 <section id="list-view">
   <header>
     <button class="icon-btn" id="open-settings" aria-label="Einstellungen">⚙︎</button>
-    <h1>Takt</h1>
-    <button class="link" id="open-history" style="margin-right:4px">Verlauf</button>
+    <h1>Calisthenics Timer</h1>
+    <button class="link" id="open-history" style="margin:0 4px 0 auto">Verlauf</button>
     <button class="icon-btn" id="new-workout" aria-label="Neues Workout">＋</button>
   </header>
   <main>
@@ -142,7 +144,7 @@
 <!-- Editor -->
 <section id="editor-view" class="hidden">
   <header>
-    <button class="link" id="editor-back">‹ Takt</button>
+    <button class="link" id="editor-back">‹ Zurück</button>
     <div class="title-small" id="editor-title"></div>
     <button class="link" id="editor-start">▶ Start</button>
   </header>
@@ -152,7 +154,7 @@
 <!-- History -->
 <section id="history-view" class="hidden">
   <header>
-    <button class="link" id="history-back">‹ Takt</button>
+    <button class="link" id="history-back">‹ Zurück</button>
     <div class="title-small">Verlauf</div>
     <div style="width:60px"></div>
   </header>
@@ -174,7 +176,7 @@
       <label class="row"><span class="grow">Countdown „3, 2, 1“ ansagen</span><input type="checkbox" id="set-count"></label>
       <label class="row"><span class="grow">Training bewerten</span><input type="checkbox" id="set-rate"></label>
     </div>
-    <p class="foot">Countdown: In den letzten 3 Sekunden jeder Phase zählt die Stimme runter, also vor dem Start einer Übung und vor ihrem Ende. Ohne Sprachansagen bleibt es bei Pieptönen. Bewerten: Am Ende des Trainings fragt Takt einmal, ob du alles geschafft hast und wie hart es war (1 leicht bis 10 maximal).</p>
+    <p class="foot">Countdown: In den letzten 3 Sekunden jeder Phase zählt die Stimme runter, also vor dem Start einer Übung und vor ihrem Ende. Ohne Sprachansagen bleibt es bei Pieptönen. Bewerten: Am Ende des Trainings fragt die App einmal, ob du alles geschafft hast und wie hart es war (1 leicht bis 10 maximal).</p>
     <p class="foot">Die Webapp hält das Display während des Trainings an. Wird das iPhone gesperrt oder die App verlassen, pausieren Töne und Ansagen, die Zeit läuft aber korrekt weiter.</p>
 
     <div id="voice-section">
@@ -183,7 +185,7 @@
         <div class="row"><select id="set-voice-id" class="grow" style="border:0;background:none"></select></div>
         <button class="row add" id="voice-test" style="width:100%">🔊 Probehören</button>
       </div>
-      <p class="foot">Die Takt-Stimme läuft über deine Musik. Gerätestimmen klingen natürlicher, aber das iPhone kann dafür Musik aus anderen Apps anhalten. Steht das iPhone auf lautlos, sind Takt-Stimme und Signaltöne stumm.</p>
+      <p class="foot">Die eingebaute Stimme läuft über deine Musik. Gerätestimmen klingen natürlicher, aber das iPhone kann dafür Musik aus anderen Apps anhalten. Steht das iPhone auf lautlos, sind die eingebaute Stimme und die Signaltöne stumm.</p>
       <p class="foot">Bessere Gerätestimmen laden: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch, z. B. Anna (Premium).</p>
     </div>
 
@@ -214,7 +216,7 @@
 
 <script>
 "use strict";
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 
 // ---------- Model ----------
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
@@ -283,6 +285,7 @@ function spokenDuration(sec) {
 }
 
 // ---------- Storage ----------
+// The "takt." prefix is the app's former name. Keep it: renaming the keys would hide everything saved so far.
 const store = {
   load(key, fallback) {
     try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; }
@@ -298,9 +301,9 @@ const saveSettings = () => store.save("takt.settings", settings);
 saveWorkouts();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-// ---------- Takt voice ----------
+// ---------- Built-in voice ----------
 /** German text-to-speech that runs inside the page (SVOX Pico as WebAssembly, built in voice/). */
-const taktVoice = {
+const builtInVoice = {
   wasm: null,
   async load() {
     if (this.wasm) return;
@@ -324,13 +327,13 @@ const taktVoice = {
 };
 
 // ---------- Cues ----------
-/** Beeps and the Takt voice play via Web Audio, which iOS mixes with music from other apps. System voices use
+/** Beeps and the built-in voice play via Web Audio, which iOS mixes with music from other apps. System voices use
     speechSynthesis: iOS stops or ducks the music for those, and a page can't change that
     (https://bugs.webkit.org/show_bug.cgi?id=278598). Both need a user gesture to unlock on iOS. */
 const cues = {
   ctx: null,
   voiceOut: null,
-  source: null, // what the Takt voice is saying right now
+  source: null, // what the built-in voice is saying right now
   begin() {
     // "transient" lets Web Audio mix with other apps' music instead of stopping it (Safari 16.4+).
     try { if (navigator.audioSession) navigator.audioSession.type = "transient"; } catch {}
@@ -341,7 +344,7 @@ const cues = {
       this.voiceOut.connect(new GainNode(this.ctx, { gain: 2 })).connect(this.ctx.destination);
     }
     this.ctx.resume();
-    // Unlock speech inside the user gesture. Not for the Takt voice: even an empty utterance can stop the music.
+    // Unlock speech inside the user gesture. Not for the built-in voice: even an empty utterance can stop the music.
     if (settings.voice && voices.selected()) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
   },
   end() { this.hush(); },
@@ -375,7 +378,7 @@ const cues = {
       speechSynthesis.speak(u);
       return true;
     }
-    const samples = this.ctx && taktVoice.render(text);
+    const samples = this.ctx && builtInVoice.render(text);
     if (!samples) return false;
     const buffer = this.ctx.createBuffer(1, samples.length, 16000);
     buffer.copyToChannel(samples, 0);
@@ -401,7 +404,7 @@ const voices = {
       .filter(v => v.lang.toLowerCase().startsWith("de") && !/eloquence|grandma|grandpa|eddy|flo|reed|rocko|sandy|shelley/i.test(v.name + v.voiceURI))
       .sort((a, b) => this.score(b) - this.score(a) || a.name.localeCompare(b.name));
   },
-  /** The system voice picked in the settings, or null for the Takt voice. */
+  /** The system voice picked in the settings, or null for the built-in voice. */
   selected() {
     return settings.systemVoiceURI ? this.german().find(v => v.voiceURI === settings.systemVoiceURI) || null : null;
   },
@@ -702,7 +705,7 @@ $("sheet").addEventListener("click", e => {
 // ---------- Settings ----------
 function renderVoices() {
   const list = voices.german();
-  $("set-voice-id").innerHTML = `<option value="">Takt-Stimme (Musik läuft weiter)</option>` +
+  $("set-voice-id").innerHTML = `<option value="">Eingebaut (Musik läuft weiter)</option>` +
     (list.length ? `<optgroup label="Gerätestimmen (Musik kann stoppen)">${list.map(v => `<option value="${esc(v.voiceURI)}">${esc(v.name)}</option>`).join("")}</optgroup>` : "");
   $("set-voice-id").value = voices.selected() ? settings.systemVoiceURI : "";
 }
@@ -713,7 +716,7 @@ $("open-settings").onclick = () => {
   $("set-count").checked = settings.countdown;
   $("set-rate").checked = settings.rating;
   $("voice-section").classList.toggle("hidden", !settings.voice);
-  $("version").textContent = `Takt ${VERSION}`;
+  $("version").textContent = `Calisthenics Timer ${VERSION}`;
   renderVoices();
   show("settings-view");
 };
@@ -725,8 +728,8 @@ $("set-rate").onchange = e => { settings.rating = e.target.checked; saveSettings
 $("set-voice-id").onchange = e => { settings.systemVoiceURI = e.target.value; saveSettings(); };
 $("voice-test").onclick = () => { cues.begin(); cues.say("Runde 2 von 4. Klimmzüge. 40 Sekunden."); };
 $("export").onclick = () => {
-  const blob = new Blob([JSON.stringify({ app: "takt", version: VERSION, workouts, history }, null, 2)], { type: "application/json" });
-  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "takt-workouts.json" });
+  const blob = new Blob([JSON.stringify({ app: "calisthenics-timer", version: VERSION, workouts, history }, null, 2)], { type: "application/json" });
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "calisthenics-timer-workouts.json" });
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 $("import").onchange = async e => {
@@ -745,7 +748,7 @@ $("import").onchange = async e => {
       history.sort((a, b) => b.date.localeCompare(a.date));
       saveWorkouts(); saveHistory(); renderList(); alert("Importiert.");
     }
-  } catch { alert("Die Datei ist kein gültiger Takt-Export."); }
+  } catch { alert("Die Datei ist kein gültiger Export aus dieser App."); }
   e.target.value = "";
 };
 
@@ -943,7 +946,7 @@ document.addEventListener("visibilitychange", () => {
 
 // ---------- Boot ----------
 renderList();
-taktVoice.load();
+builtInVoice.load();
 if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
 </script>
 </body>

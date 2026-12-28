@@ -30,7 +30,7 @@ struct WorkoutListView: View {
                                            description: Text("Leg mit + dein erstes Workout an."))
                 }
             }
-            .navigationTitle("Takt")
+            .navigationTitle("Calisthenics Timer")
             .navigationDestination(for: UUID.self) { id in
                 if let index = store.workouts.firstIndex(where: { $0.id == id }) {
                     WorkoutEditorView(workout: $store.workouts[index]) {
