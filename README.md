@@ -58,6 +58,9 @@ Lokal starten: `python3 -m http.server 8745 --directory web`, dann http://localh
 Aufs iPhone: statisch per HTTPS hosten (z. B. GitHub Pages), in Safari öffnen, Teilen → Zum Home-Bildschirm.
 Bei jedem Release `CACHE` in `web/sw.js` und `VERSION` in `web/index.html` hochzählen.
 
-Grenzen gegenüber nativ: Bei gesperrtem Bildschirm oder im Hintergrund pausieren Töne und Ansagen
-(die Zeit läuft korrekt weiter, das Display bleibt per Wake Lock an). Der Stummschalter kann Töne
-abschalten. Workouts liegen im Browser-Speicher, daher Export/Import als JSON in den Einstellungen.
+Grenzen gegenüber nativ: Bei gesperrtem Bildschirm oder im Hintergrund pausieren Töne und Ansagen (die
+Zeit läuft korrekt weiter, das Display bleibt per Wake Lock an). Der Stummschalter schaltet Töne und
+Countdown ab. Bei jeder Ansage per `speechSynthesis` stellt iOS die Musik anderer Apps deutlich leiser,
+wie stark, kann eine Webseite nicht beeinflussen. Der Countdown läuft deshalb ab 0.5.0 als eingebettete
+Aufnahme über Web Audio und spielt über die Musik, ohne sie leiser zu stellen. Workouts liegen im
+Browser-Speicher, daher Export/Import als JSON in den Einstellungen.

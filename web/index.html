@@ -189,7 +189,7 @@
         <div class="row"><select id="set-voice-id" class="grow" style="border:0;background:none"></select></div>
         <button class="row add" id="voice-test" style="width:100%">🔊 Probehören</button>
       </div>
-      <p class="foot">Natürlicher klingen die Premium-Stimmen. Laden: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch, z. B. Anna (Premium).</p>
+      <p class="foot">Natürlicher klingen die Premium-Stimmen. Laden: iPhone-Einstellungen → Bedienungshilfen → Gesprochene Inhalte → Stimmen → Deutsch, z. B. Anna (Premium). Der Countdown „3, 2, 1“ hat eine eigene, feste Stimme, damit das iPhone deine Musik dafür nicht leiser stellt. Ist das iPhone auf lautlos, hörst du ihn nicht, genau wie die Signaltöne.</p>
     </div>
 
     <div class="section-head">Daten</div>
@@ -219,7 +219,7 @@
 
 <script>
 "use strict";
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 
 // ---------- Model ----------
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
@@ -304,18 +304,37 @@ saveWorkouts();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
 // ---------- Cues ----------
-/** Beeps via Web Audio, announcements via speechSynthesis. Both need a user gesture to unlock on iOS. */
+/** "Drei", "Zwei", "Eins" as MP3, generated with SVOX Pico (de-DE). */
+const COUNTDOWN_MP3 = {
+  3: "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",
+  2: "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",
+  1: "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",
+};
+
+/** Beeps and countdown via Web Audio, announcements via speechSynthesis. Both need a user gesture to unlock on iOS.
+    iOS turns other apps' music far down while speechSynthesis talks and for about a second after, and a page can't
+    change by how much (https://bugs.webkit.org/show_bug.cgi?id=278598). Web Audio just plays on top of the music. */
 const cues = {
   ctx: null,
+  clips: {}, // countdown number -> AudioBuffer
   begin() {
-    // "transient" asks iOS to duck music for cues instead of stopping it (Safari 16.4+).
+    // "transient" lets Web Audio mix with other apps' music instead of stopping it (Safari 16.4+).
     try { if (navigator.audioSession) navigator.audioSession.type = "transient"; } catch {}
-    if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (!this.ctx) {
+      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+      this.loadClips();
+    }
     this.ctx.resume();
     // Unlock speech inside the user gesture.
     if (settings.voice && "speechSynthesis" in window) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
   },
   end() { if ("speechSynthesis" in window) speechSynthesis.cancel(); },
+  async loadClips() {
+    for (const [n, base64] of Object.entries(COUNTDOWN_MP3)) {
+      const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+      try { this.clips[n] = await this.ctx.decodeAudioData(bytes.buffer); } catch {}
+    }
+  },
   tone(freq, dur) {
     if (!settings.sound || !this.ctx) return;
     const t = this.ctx.currentTime, osc = this.ctx.createOscillator(), gain = this.ctx.createGain();
@@ -330,6 +349,16 @@ const cues = {
   tick() { this.tone(880, 0.12); },
   go() { this.tone(1320, 0.45); },
   finish() { this.tone(1046, 1.0); },
+  /** Spoken "3, 2, 1", or a beep if the clip couldn't be decoded. */
+  count(n) {
+    if (!this.clips[n]) { this.tick(); return; }
+    // In short phases the announcement may still be talking.
+    if ("speechSynthesis" in window && speechSynthesis.speaking) speechSynthesis.cancel();
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.clips[n];
+    src.connect(this.ctx.destination);
+    src.start();
+  },
   say(text) {
     if (!settings.voice || !text || !("speechSynthesis" in window)) return;
     speechSynthesis.cancel();
@@ -468,12 +497,11 @@ class Runner {
     if (skipped) this.announce();
     this.endDate = end;
     this.remaining = left;
-    // Spoken numbers start a little early so speech latency doesn't make them late.
     const spoken = settings.countdown && settings.voice;
-    const second = Math.ceil(left - (spoken ? 0.25 : 0));
+    const second = Math.ceil(left);
     if (second >= 1 && second <= 3 && second !== this.lastBeep && (this.current?.seconds || 0) > 3) {
       this.lastBeep = second;
-      if (!skipped) spoken ? cues.say(["Eins", "Zwei", "Drei"][second - 1]) : cues.tick();
+      if (!skipped) spoken ? cues.count(second) : cues.tick();
     }
     this.onChange();
   }
