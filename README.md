@@ -48,7 +48,7 @@ Version: `MARKETING_VERSION` in `project.yml`.
 
 Dieselbe App als PWA (Progressive Web App), ohne Xcode und ohne 7-Tage-Signatur. Eine einzige
 `index.html` plus Manifest, Service Worker (offline) und Icons. Gleiche Phasenlogik und Timer-Engine
-wie in `Models.swift` / `WorkoutRunner.swift`, Töne per Web Audio, Ansagen per `speechSynthesis`.
+wie in `Models.swift` / `WorkoutRunner.swift`, Töne und Ansagen per Web Audio.
 
 Nur in der Webapp (ab 0.4.0): gesprochener Countdown „3, 2, 1“ am Ende jeder Phase (große Ziffer im Ring),
 Bewertung jeder Übung in der folgenden Pause (geschafft ja/nein, Härte 1–10), offene Bewertungen auf dem
@@ -58,6 +58,12 @@ Lokal starten: `python3 -m http.server 8745 --directory web`, dann http://localh
 Aufs iPhone: statisch per HTTPS hosten (z. B. GitHub Pages), in Safari öffnen, Teilen → Zum Home-Bildschirm.
 Bei jedem Release `CACHE` in `web/sw.js` und `VERSION` in `web/index.html` hochzählen.
 
-Grenzen gegenüber nativ: Bei gesperrtem Bildschirm oder im Hintergrund pausieren Töne und Ansagen
-(die Zeit läuft korrekt weiter, das Display bleibt per Wake Lock an). Der Stummschalter kann Töne
-abschalten. Workouts liegen im Browser-Speicher, daher Export/Import als JSON in den Einstellungen.
+Stimme: Ansagen und Countdown spricht ab 0.5.0 die Takt-Stimme, ein deutscher Sprachsynthesizer (SVOX
+Pico) als WebAssembly in `web/voice.wasm`. Quelltext und Bauanleitung liegen in `voice/`. Sie läuft über
+Web Audio, das iOS mit der Musik anderer Apps mischt. Für Gerätestimmen (`speechSynthesis`, wählbar in
+den Einstellungen) kann iOS die Musik anhalten, eine Webseite kann das nicht verhindern.
+
+Grenzen gegenüber nativ: Bei gesperrtem Bildschirm oder im Hintergrund pausieren Töne und Ansagen (die
+Zeit läuft korrekt weiter, das Display bleibt per Wake Lock an). Steht das iPhone auf lautlos, sind Töne
+und Takt-Stimme stumm. Die Musik leiser stellen, während Takt spricht, geht nur nativ. Workouts liegen im
+Browser-Speicher, daher Export/Import als JSON in den Einstellungen.
