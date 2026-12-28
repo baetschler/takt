@@ -294,7 +294,7 @@ const store = {
 };
 let workouts = store.load("takt.workouts", null) || SAMPLES();
 const settings = Object.assign({ sound: true, voice: true, systemVoiceURI: "", countdown: true, rating: true }, store.load("takt.settings", {}));
-let history = store.load("takt.history", []); // [{ id, date, workout, seconds, finished, rating: { done, rpe }, entries: [{ name, block, round, rounds }] }]; before 0.6.0 done/rpe sat on each entry
+let history = store.load("takt.history", []); // [{ id, date, workout, seconds, finished, rating: { done, rpe }, entries: [{ name, block, round, rounds, skipped }] }]; before 0.6.0 done/rpe sat on each entry
 const saveWorkouts = () => store.save("takt.workouts", workouts);
 const saveHistory = () => store.save("takt.history", history);
 const saveSettings = () => store.save("takt.settings", settings);
@@ -435,6 +435,7 @@ class Runner {
     this.entries = new Map(); // phase index -> exercise entry, created when a work phase is left
     this.rating = { done: null, rpe: null }; // one rating for the whole workout, given on the finish screen
     this.startedAt = null;
+    this.elapsed = 0; // seconds spent in phases already left, without pauses
   }
   /** Countdown number shown big in the last 3 seconds, or null. */
   get countdown() {
@@ -443,12 +444,15 @@ class Runner {
     const n = Math.ceil(this.remaining);
     return n <= 3 && n >= 1 ? n : null;
   }
-  /** Remember a work phase as done-ish once we move past it. */
-  leave(i) {
-    const p = this.phases[i];
-    if (!p || p.kind !== "work" || this.entries.has(i)) return;
-    this.entries.set(i, { name: p.name, block: p.blockName, round: p.round, rounds: p.rounds });
+  /** Remember a work phase once we move past it. Going back and finishing a skipped one counts, skipping a finished one changes nothing. */
+  leave(i, skipped = false) {
+    const p = this.phases[i], known = this.entries.get(i);
+    if (!p || p.kind !== "work" || (known && !known.skipped)) return;
+    this.entries.set(i, { name: p.name, block: p.blockName, round: p.round, rounds: p.rounds, skipped });
   }
+  get hasTrained() { return [...this.entries.values()].some(e => !e.skipped); }
+  /** Seconds the timer actually ran: skipped time and pauses don't count. */
+  get trainedSeconds() { const c = this.current; return Math.round(this.elapsed + (c ? c.seconds - this.remaining : 0)); }
   get current() { return this.phases[this.index] || null; }
   get next() { return this.phases[this.index + 1] || null; }
   get phaseProgress() { const c = this.current; return c && c.seconds > 0 ? 1 - this.remaining / c.seconds : 1; }
@@ -486,7 +490,8 @@ class Runner {
 
   jump(i) {
     this.lastBeep = null;
-    if (i > this.index) for (let k = this.index; k < i; k++) this.leave(k);
+    this.elapsed += this.current.seconds - this.remaining;
+    if (i > this.index) this.leave(this.index, true);
     if (i >= this.phases.length) { this.finish(); return; }
     this.index = i;
     this.remaining = this.phases[i].seconds;
@@ -500,8 +505,9 @@ class Runner {
     let skipped = 0;
     // Phase over: chain the next one onto the old end date so overshoot isn't lost.
     while (left <= 0) {
-      if (this.index + 1 >= this.phases.length) { this.remaining = 0; this.finish(); return; }
       this.leave(this.index);
+      this.elapsed += this.current.seconds;
+      if (this.index + 1 >= this.phases.length) { this.finish(); return; }
       this.index++; skipped++;
       this.lastBeep = null;
       end += this.phases[this.index].seconds * 1000;
@@ -523,7 +529,6 @@ class Runner {
   finish() {
     clearInterval(this.timer); this.timer = null;
     this.isRunning = false; this.isFinished = true;
-    for (let k = this.index; k < this.phases.length; k++) this.leave(k);
     this.index = this.phases.length; this.remaining = 0;
     cues.finish(); cues.say("Geschafft!");
     this.onChange();
@@ -755,9 +760,9 @@ $("import").onchange = async e => {
 // ---------- History ----------
 /** Writes the running session into history (once, then updates in place). */
 function recordSession(r) {
-  if (!r || !r.hasStarted || r.entries.size === 0) return;
+  if (!r || !r.hasTrained) return;
   const entries = [...r.entries].sort((a, b) => a[0] - b[0]).map(([, e]) => e);
-  const seconds = r.isFinished ? totalSeconds(r.workout) : Math.round((Date.now() - r.startedAt) / 1000);
+  const seconds = r.trainedSeconds;
   if (!r.sessionId) {
     r.sessionId = uid();
     history.unshift({ id: r.sessionId, date: new Date(r.startedAt).toISOString(), workout: r.workout.name, seconds, finished: r.isFinished, rating: r.rating, entries });
@@ -788,7 +793,7 @@ function renderHistory() {
   box.innerHTML = history.map((h, hi) => {
     const d = new Date(h.date);
     const date = d.toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric", year: "2-digit" }) + ", " + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-    // One line per exercise: rounds done, or marks and average hardness for sessions rated per exercise (before 0.6.0).
+    // One line per exercise: rounds done and skipped, or marks and average hardness for sessions rated per exercise (before 0.6.0).
     const byName = new Map();
     for (const e of h.entries) {
       const k = `${e.block}|${e.name}`;
@@ -797,7 +802,9 @@ function renderHistory() {
     }
     const lines = [...byName.values()].map(({ name, list }) => {
       if (!list.some(e => e.rpe || typeof e.done === "boolean")) {
-        return `<div class="hist-ex"><span class="grow">${esc(name)}</span><span class="marks">${list.length}×</span></div>`;
+        const skipped = list.filter(e => e.skipped).length, trained = list.length - skipped;
+        const count = [trained ? `${trained}×` : "", skipped ? `${skipped} übersprungen` : ""].filter(Boolean).join(" · ");
+        return `<div class="hist-ex"><span class="grow">${esc(name)}</span><span class="marks">${count}</span></div>`;
       }
       const marks = list.map(e => (e.done === true ? "✓" : e.done === false ? "✗" : "·")).join("");
       const rpes = list.filter(e => e.rpe).map(e => e.rpe);
@@ -908,8 +915,8 @@ function renderRun() {
     if (!$("run-finished").dataset.built) {
       $("run-finished").dataset.built = "1";
       $("fin-name").textContent = r.workout.name;
-      $("fin-time").textContent = formatDuration(totalSeconds(r.workout));
-      $("fin-rate").innerHTML = settings.rating && r.entries.size > 0 ? rateHTML(r.rating) : "";
+      $("fin-time").textContent = formatDuration(r.trainedSeconds);
+      $("fin-rate").innerHTML = settings.rating && r.hasTrained ? rateHTML(r.rating) : "";
       recordSession(r);
       wake.off();
     }
