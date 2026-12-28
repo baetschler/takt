@@ -1,6 +1,6 @@
 {
-  "name": "Takt",
-  "short_name": "Takt",
+  "name": "Calisthenics Timer",
+  "short_name": "Calisthenics",
   "lang": "de",
   "start_url": "./",
   "scope": "./",
