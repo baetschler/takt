@@ -115,13 +115,7 @@
   .rpe button { height: 36px; border-radius: 8px; background: rgba(255,255,255,.18); font-weight: 600; font-variant-numeric: tabular-nums; }
   .rpe button.on { background: #fff; color: #111; }
   .rate-hint { display: flex; justify-content: space-between; font-size: 12px; opacity: .8; margin-top: 4px; }
-  #run.rating .ring { width: min(70vw, 300px, 40vh); }
-  .fin-list { width: 100%; text-align: left; overflow-y: auto; min-height: 0; flex: 1 1 auto; -webkit-overflow-scrolling: touch; }
-  .fin-list .rate { margin-bottom: 8px; }
-  .finished.with-list { justify-content: flex-start; padding-top: 12px; }
-  .finished.with-list .check { font-size: 48px; }
-  .finished.with-list { gap: 6px; min-height: 0; }
-  .finished.with-list h2 { font-size: 28px; }
+  .fin-rate { width: 100%; max-width: 480px; text-align: left; margin-top: 12px; }
 
   /* History */
   .hist-ex { display: flex; gap: 8px; font-size: 15px; }
@@ -178,9 +172,9 @@
       <label class="row"><span class="grow">Signaltöne</span><input type="checkbox" id="set-sound"></label>
       <label class="row"><span class="grow">Sprachansagen</span><input type="checkbox" id="set-voice"></label>
       <label class="row"><span class="grow">Countdown „3, 2, 1“ ansagen</span><input type="checkbox" id="set-count"></label>
-      <label class="row"><span class="grow">Übungen bewerten</span><input type="checkbox" id="set-rate"></label>
+      <label class="row"><span class="grow">Training bewerten</span><input type="checkbox" id="set-rate"></label>
     </div>
-    <p class="foot">Countdown: In den letzten 3 Sekunden jeder Phase zählt die Stimme runter, also vor dem Start einer Übung und vor ihrem Ende. Ohne Sprachansagen bleibt es bei Pieptönen. Bewerten: In der Pause nach einer Übung fragt Takt, ob du sie geschafft hast und wie hart sie war (1 leicht bis 10 maximal).</p>
+    <p class="foot">Countdown: In den letzten 3 Sekunden jeder Phase zählt die Stimme runter, also vor dem Start einer Übung und vor ihrem Ende. Ohne Sprachansagen bleibt es bei Pieptönen. Bewerten: Am Ende des Trainings fragt Takt einmal, ob du alles geschafft hast und wie hart es war (1 leicht bis 10 maximal).</p>
     <p class="foot">Die Webapp hält das Display während des Trainings an. Wird das iPhone gesperrt oder die App verlassen, pausieren Töne und Ansagen, die Zeit läuft aber korrekt weiter.</p>
 
     <div id="voice-section">
@@ -219,7 +213,7 @@
 
 <script>
 "use strict";
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 
 // ---------- Model ----------
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
@@ -296,7 +290,7 @@ const store = {
 };
 let workouts = store.load("takt.workouts", null) || SAMPLES();
 const settings = Object.assign({ sound: true, voice: true, voiceURI: "", countdown: true, rating: true }, store.load("takt.settings", {}));
-let history = store.load("takt.history", []); // [{ id, date, workout, seconds, finished, entries: [{ name, block, round, rounds, done, rpe }] }]
+let history = store.load("takt.history", []); // [{ id, date, workout, seconds, finished, rating: { done, rpe }, entries: [{ name, block, round, rounds }] }]; before 0.5.0 done/rpe sat on each entry
 const saveWorkouts = () => store.save("takt.workouts", workouts);
 const saveHistory = () => store.save("takt.history", history);
 const saveSettings = () => store.save("takt.settings", settings);
@@ -384,14 +378,9 @@ class Runner {
     this.isRunning = false;
     this.isFinished = this.phases.length === 0;
     this.endDate = null; this.timer = null; this.lastBeep = null; this.hasStarted = false;
-    this.entries = new Map(); // phase index -> rating entry, created when a work phase is left
+    this.entries = new Map(); // phase index -> exercise entry, created when a work phase is left
+    this.rating = { done: null, rpe: null }; // one rating for the whole workout, given on the finish screen
     this.startedAt = null;
-  }
-  /** Oldest unrated exercise behind us, shown for rating while resting. */
-  get pendingRating() {
-    if (!settings.rating || this.isFinished || this.current?.kind !== "rest") return null;
-    for (const [i, e] of [...this.entries].sort((a, b) => a[0] - b[0])) if (e.rpe === null && i < this.index) return e;
-    return null;
   }
   /** Countdown number shown big in the last 3 seconds, or null. */
   get countdown() {
@@ -404,7 +393,7 @@ class Runner {
   leave(i) {
     const p = this.phases[i];
     if (!p || p.kind !== "work" || this.entries.has(i)) return;
-    this.entries.set(i, { name: p.name, block: p.blockName, round: p.round, rounds: p.rounds, done: null, rpe: null });
+    this.entries.set(i, { name: p.name, block: p.blockName, round: p.round, rounds: p.rounds });
   }
   get current() { return this.phases[this.index] || null; }
   get next() { return this.phases[this.index + 1] || null; }
@@ -718,28 +707,26 @@ function recordSession(r) {
   const seconds = r.isFinished ? totalSeconds(r.workout) : Math.round((Date.now() - r.startedAt) / 1000);
   if (!r.sessionId) {
     r.sessionId = uid();
-    history.unshift({ id: r.sessionId, date: new Date(r.startedAt).toISOString(), workout: r.workout.name, seconds, finished: r.isFinished, entries });
+    history.unshift({ id: r.sessionId, date: new Date(r.startedAt).toISOString(), workout: r.workout.name, seconds, finished: r.isFinished, rating: r.rating, entries });
   } else {
-    Object.assign(history.find(h => h.id === r.sessionId) || {}, { entries, seconds, finished: r.isFinished });
+    Object.assign(history.find(h => h.id === r.sessionId) || {}, { entries, seconds, finished: r.isFinished, rating: r.rating });
   }
   saveHistory();
 }
 
-function rateHTML(e, key) {
-  const label = e.rounds > 1 ? `${esc(e.name)} · R${e.round}` : esc(e.name);
-  return `<div class="rate" data-entry="${key}">
-    <div class="rate-head"><span class="grow">${label}</span>
+function rateHTML(e) {
+  return `<div class="rate">
+    <div class="rate-head"><span class="grow">Wie lief's?</span>
       <button class="yn ${e.done === true ? "on" : ""}" data-done="1" aria-label="Geschafft">✓</button>
       <button class="yn ${e.done === false ? "on" : ""}" data-done="0" aria-label="Nicht geschafft">✗</button></div>
     <div class="rpe">${Array.from({ length: 10 }, (_, i) => `<button class="${e.rpe === i + 1 ? "on" : ""}" data-rpe="${i + 1}">${i + 1}</button>`).join("")}</div>
     <div class="rate-hint"><span>leicht</span><span>Wie hart?</span><span>maximal</span></div>
   </div>`;
 }
-/** Handles taps inside a rating card. Returns true when the card is complete. */
+/** Handles taps inside the rating card. */
 function applyRating(e, target) {
   if (target.dataset.done !== undefined) e.done = target.dataset.done === "1";
   if (target.dataset.rpe) { e.rpe = +target.dataset.rpe; if (e.done === null) e.done = true; }
-  return e.rpe !== null;
 }
 
 function renderHistory() {
@@ -748,7 +735,7 @@ function renderHistory() {
   box.innerHTML = history.map((h, hi) => {
     const d = new Date(h.date);
     const date = d.toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric", year: "2-digit" }) + ", " + d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-    // One line per exercise: done marks per round and average hardness.
+    // One line per exercise: rounds done, or marks and average hardness for sessions rated per exercise (before 0.5.0).
     const byName = new Map();
     for (const e of h.entries) {
       const k = `${e.block}|${e.name}`;
@@ -756,18 +743,23 @@ function renderHistory() {
       byName.get(k).list.push(e);
     }
     const lines = [...byName.values()].map(({ name, list }) => {
+      if (!list.some(e => e.rpe || typeof e.done === "boolean")) {
+        return `<div class="hist-ex"><span class="grow">${esc(name)}</span><span class="marks">${list.length}×</span></div>`;
+      }
       const marks = list.map(e => (e.done === true ? "✓" : e.done === false ? "✗" : "·")).join("");
       const rpes = list.filter(e => e.rpe).map(e => e.rpe);
       const avg = rpes.length ? (rpes.reduce((a, b) => a + b, 0) / rpes.length).toFixed(1).replace(".", ",") : "–";
       return `<div class="hist-ex"><span class="grow">${esc(name)}</span><span class="marks">${marks} · Ø ${avg}</span></div>`;
     }).join("");
+    const { done = null, rpe = null } = h.rating || {};
+    const overall = [done === true ? "✓" : done === false ? "✗" : "", rpe ? `Härte ${rpe}` : ""].filter(Boolean).join(" · ");
     return `<div class="section-head"><span>${date}</span><button class="menu-btn danger" data-del-hist="${hi}">Löschen</button></div>
       <div class="card"><div class="row" style="display:block">
         <div class="wk-name">${esc(h.workout)}</div>
-        <div class="sub" style="margin-bottom:6px">${formatDuration(h.seconds)}${h.finished ? "" : " · abgebrochen"}</div>
+        <div class="sub" style="margin-bottom:6px">${formatDuration(h.seconds)}${h.finished ? "" : " · abgebrochen"}${overall ? ` · ${overall}` : ""}</div>
         ${lines}
       </div></div>`;
-  }).join("") + `<p class="foot" style="margin-top:12px">✓ geschafft · ✗ nicht geschafft · Ø mittlere Härte (1–10)</p>`;
+  }).join("") + `<p class="foot" style="margin-top:12px">✓ geschafft · ✗ nicht geschafft · Härte 1–10 (Ø bei älteren Einträgen: Mittel je Übung)</p>`;
 }
 $("open-history").onclick = () => { renderHistory(); show("history-view"); };
 $("history-back").onclick = () => show("list-view");
@@ -786,7 +778,7 @@ const ICON = {
 };
 
 function startRun(workout) {
-  lastShown = ""; rateKey = "";
+  lastShown = "";
   runner = new Runner(structuredClone(workout), renderRun);
   $("run").classList.remove("hidden");
   buildRun();
@@ -819,7 +811,6 @@ function buildRun() {
       </div>
     </div>
     <div id="run-bottom">
-      <div id="run-rate"></div>
       <div class="next" id="run-next"></div>
       <div class="controls">
         <button id="run-back" aria-label="Zurück">${ICON.back}</button>
@@ -830,7 +821,7 @@ function buildRun() {
     <div class="finished hidden" id="run-finished">
       <div class="check">✓</div><h2>Geschafft!</h2>
       <div id="fin-name" style="font-size:20px"></div><div id="fin-time" style="opacity:.85;font-weight:600"></div>
-      <div class="fin-list" id="fin-list"></div>
+      <div class="fin-rate" id="fin-rate"></div>
       <button class="big-btn" id="run-done" style="flex:none">Fertig</button>
     </div>`;
   $("run-close").onclick = () => {
@@ -842,25 +833,17 @@ function buildRun() {
   $("run-back").onclick = () => runner.back();
   $("run-skip").onclick = () => runner.skip();
   $("run-done").onclick = closeRun;
-  $("run-rate").addEventListener("click", e => {
-    const t = e.target.closest("button"), e2 = runner && runner.pendingRating;
-    if (!t || !e2) return;
-    applyRating(e2, t);
+  $("fin-rate").addEventListener("click", e => {
+    const t = e.target.closest("button");
+    if (!t) return;
+    applyRating(runner.rating, t);
     recordSession(runner);
-    lastShown = ""; rateKey = ""; renderRun();
-  });
-  $("fin-list").addEventListener("click", e => {
-    const t = e.target.closest("button"), card = e.target.closest("[data-entry]");
-    if (!t || !card) return;
-    const entry = runner.entries.get(+card.dataset.entry);
-    applyRating(entry, t);
-    recordSession(runner);
-    card.outerHTML = rateHTML(entry, card.dataset.entry);
+    $("fin-rate").innerHTML = rateHTML(runner.rating);
   });
   renderRun();
 }
 
-let lastShown = "", rateKey = "";
+let lastShown = "";
 function renderRun() {
   if (!runner) return;
   const run = $("run"), r = runner, c = r.current;
@@ -873,24 +856,11 @@ function renderRun() {
       $("run-finished").dataset.built = "1";
       $("fin-name").textContent = r.workout.name;
       $("fin-time").textContent = formatDuration(totalSeconds(r.workout));
-      // Only what wasn't rated during the rests; the rest is in the history.
-      const items = [...r.entries].sort((a, b) => a[0] - b[0]).filter(([, e]) => e.rpe === null);
-      const show = settings.rating && items.length > 0;
-      $("run-finished").classList.toggle("with-list", show);
-      $("fin-list").innerHTML = show
-        ? `<p style="text-align:center;opacity:.9;margin:8px 0 10px">Wie lief's? ${items.length === 1 ? "Eine Übung ist" : items.length + " Übungen sind"} noch offen.</p>` + items.map(([i, e]) => rateHTML(e, i)).join("")
-        : "";
+      $("fin-rate").innerHTML = settings.rating && r.entries.size > 0 ? rateHTML(r.rating) : "";
       recordSession(r);
       wake.off();
     }
     return;
-  }
-  const pending = r.pendingRating;
-  run.classList.toggle("rating", !!pending);
-  const rk = pending ? `${pending.name}|${pending.round}|${pending.done}|${pending.rpe}` : "";
-  if (rk !== rateKey) {
-    rateKey = rk;
-    $("run-rate").innerHTML = pending ? rateHTML(pending, "") : "";
   }
   const C = 2 * Math.PI * 45;
   $("ring-arc").setAttribute("stroke-dashoffset", C * (1 - r.phaseProgress));
