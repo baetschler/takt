@@ -862,6 +862,8 @@ function renderRun() {
     }
     return;
   }
+  // Save after every exercise, so closing the app mid-workout doesn't lose the session.
+  if (r.entries.size > (r.savedEntries || 0)) { r.savedEntries = r.entries.size; recordSession(r); }
   const C = 2 * Math.PI * 45;
   $("ring-arc").setAttribute("stroke-dashoffset", C * (1 - r.phaseProgress));
   const key = `${r.index}|${Math.ceil(r.remaining)}|${r.isRunning}`;
