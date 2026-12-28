@@ -216,7 +216,7 @@
 
 <script>
 "use strict";
-const VERSION = "0.7.0";
+const VERSION = "0.7.1";
 
 // ---------- Model ----------
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
@@ -737,19 +737,35 @@ $("export").onclick = () => {
   const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "calisthenics-timer-workouts.json" });
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
+/** Checks an export file and returns { workouts, sessions } ready to be added. Throws if anything in it would break the app. */
+function parseExport(text) {
+  const fail = () => { throw new Error("invalid export"); };
+  const list = v => (Array.isArray(v) ? v : fail());
+  const str = v => (v == null ? "" : typeof v === "string" ? v : fail());
+  const int = (v, fallback, max) => (v == null ? fallback : Number.isInteger(v) && v >= 0 && v <= max ? v : fail());
+  const sec = v => int(v, 0, 86400);
+  const raw = JSON.parse(text);
+  return {
+    // Older exports are a bare workout array.
+    workouts: list(Array.isArray(raw) ? raw : raw.workouts).map(w => ({
+      id: uid(), name: str(w.name), prepareSeconds: sec(w.prepareSeconds),
+      blocks: list(w.blocks).map(b => block(str(b.name), Math.max(int(b.rounds, 1, 999), 1), sec(b.restBetweenRounds), sec(b.restAfterBlock),
+        list(b.steps).map(s => step(str(s.name), sec(s.seconds), s.kind === "rest" ? "rest" : "work")))),
+    })),
+    sessions: list(raw.history || []).map(h =>
+      typeof h.date === "string" && !isNaN(Date.parse(h.date)) && list(h.entries).every(e => e && typeof e === "object") ? h : fail()),
+  };
+}
 $("import").onchange = async e => {
   const file = e.target.files[0];
   if (!file) return;
   try {
-    const raw = JSON.parse(await file.text());
-    // Older exports are a bare workout array.
-    const data = Array.isArray(raw) ? raw : raw.workouts;
-    const hist = Array.isArray(raw.history) ? raw.history : [];
-    if (!Array.isArray(data) || !data.every(w => w && Array.isArray(w.blocks))) throw new Error();
-    if (confirm(`${data.length} Workouts${hist.length ? ` und ${hist.length} Trainings` : ""} importieren? Vorhandenes bleibt erhalten, das Neue kommt dazu.`)) {
-      data.forEach(w => { w.id = uid(); workouts.push(w); });
+    // Everything is checked before anything is changed, so a broken file leaves the app as it was.
+    const added = parseExport(await file.text());
+    if (confirm(`${added.workouts.length} Workouts${added.sessions.length ? ` und ${added.sessions.length} Trainings` : ""} importieren? Vorhandenes bleibt erhalten, das Neue kommt dazu.`)) {
+      workouts.push(...added.workouts);
       const known = new Set(history.map(h => h.id));
-      hist.filter(h => !known.has(h.id)).forEach(h => history.push(h));
+      history.push(...added.sessions.filter(h => !known.has(h.id)));
       history.sort((a, b) => b.date.localeCompare(a.date));
       saveWorkouts(); saveHistory(); renderList(); alert("Importiert.");
     }
@@ -885,8 +901,9 @@ function buildRun() {
       <button class="big-btn" id="run-done" style="flex:none">Fertig</button>
     </div>`;
   $("run-close").onclick = () => {
+    const wasRunning = runner.isRunning;
     runner.pause();
-    if (confirm("Training beenden?")) closeRun(); else runner.start();
+    if (confirm("Training beenden?")) closeRun(); else if (wasRunning) runner.start();
   };
   $("ring").onclick = () => runner.toggle();
   $("run-toggle").onclick = () => runner.toggle();
